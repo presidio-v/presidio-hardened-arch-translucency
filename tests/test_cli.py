@@ -309,12 +309,17 @@ class TestEvidenceEmit:
         line = strip_ansi(result.stdout).strip().splitlines()[-1]
         reading = json.loads(line)
         assert reading["schema"] == "presidio-hardened/slo-reading@1"
-        assert reading["attested_content"] == {
+        content = dict(reading["attested_content"])
+        observed_at = content.pop("observed_at")
+        assert content == {
             "slo": "p99_latency_ms",
             "value": 420,
             "threshold": 200,
             "window": "5m",
         }
+        # Signed observation time (0.27.0): UTC, second precision, timezone-aware.
+        assert observed_at.endswith("+00:00") and len(observed_at) == 25
+        assert reading["generated_at"] == observed_at
         assert "content_hash" in reading
         assert "evidence" not in reading  # key-less: unsigned, no signature
 
@@ -337,6 +342,26 @@ class TestEvidenceEmit:
         assert result.exit_code == 0
         reading = json.loads(strip_ansi(result.stdout).strip().splitlines()[-1])
         assert reading["attested_content"]["value"] == 100
+
+    def test_signs_the_stored_observation_time(self, tmp_path, monkeypatch):
+        """0.27.0: observed_at is when the reading was taken, not emitted."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        taken = datetime(2026, 11, 30, 6, 0, 0, tzinfo=UTC)
+        record_observation(
+            Observation(
+                timestamp=taken,
+                rps=480.0,
+                avg_latency_ms=80.0,
+                p99_latency_ms=420.6,
+                throughput=480.0,
+                layer="container",
+                replicas=4,
+            )
+        )
+        result = invoke("evidence-emit", "--p99-target-ms", "200")
+        assert result.exit_code == 0
+        reading = json.loads(strip_ansi(result.stdout).strip().splitlines()[-1])
+        assert reading["attested_content"]["observed_at"] == "2026-11-30T06:00:00+00:00"
 
     def test_reads_private_default_observation_store(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))

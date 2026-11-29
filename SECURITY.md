@@ -4,7 +4,9 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| main / 0.25.x | :white_check_mark: |
+| main / 0.27.x | :white_check_mark: |
+| 0.26.x  | :white_check_mark: |
+| 0.25.x  | :white_check_mark: |
 | 0.24.x  | :white_check_mark: |
 | 0.23.x  | :white_check_mark: |
 | 0.22.x  | :white_check_mark: |
@@ -204,6 +206,14 @@ sidecar authors must not treat shape validation as measured-ness.
 
 Manual security audit history:
 
+- v0.27.0 release gate (2026-11-30) -- fixes the medium finding of the 2026-11-22
+  rotation audit: the per-run `pip-audit` child ran with the working directory on
+  `sys.path`, so a planted `pip_audit.py` executed as the operator; it now runs as
+  `python -P` from a private temporary directory (regression test runs the real
+  child). SLO evidence signs `observed_at` so consumers can refuse stale readings.
+  Lows, needs-validation leads and the claims-pass gaps (C21 legacy-chain
+  classification, C22 per-layer commitment fallback first) are tracked in the audit
+  response for the next release.
 - v0.26.0 release gate (2026-10-23) -- Python 3.10 support dropped; the lock has
   no `<3.11` fork, so `pillow` 13.0.0 is the only pillow on every supported
   Python and in the GHCR image (39 Dependabot alerts on the 12.3.0 fork).
