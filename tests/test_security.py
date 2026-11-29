@@ -206,3 +206,31 @@ class TestRunDependencyAudit:
     def test_does_not_raise(self):
         # Must not raise regardless of pip-audit installation status
         run_dependency_audit(skip_on_error=True)
+
+
+def test_planted_pip_audit_in_cwd_is_not_executed(tmp_path, monkeypatch):
+    """2026-11-22 audit: `python -m pip_audit` resolved a pip_audit.py from the cwd."""
+    import subprocess
+
+    marker = tmp_path / "pwned"
+    (tmp_path / "pip_audit.py").write_text(
+        f"open({str(marker)!r}, 'w').write('ran')\nraise SystemExit(0)\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    real_run = subprocess.run
+    seen = {}
+
+    def offline_run(cmd, **kwargs):
+        # Keep the real interpreter flags and cwd handling, but ask the (possibly
+        # installed) real pip-audit only for its version: no network in tests.
+        seen["cmd"], seen["cwd"] = cmd, kwargs.get("cwd")
+        return real_run(cmd[: cmd.index("pip_audit") + 1] + ["--version"], **kwargs)
+
+    monkeypatch.setattr(
+        "presidio_arch_translucency.security.subprocess.run", offline_run
+    )
+    run_dependency_audit(skip_on_error=True)
+
+    assert not marker.exists()
+    assert "-P" in seen["cmd"]
+    assert seen["cwd"] and seen["cwd"] != str(tmp_path)

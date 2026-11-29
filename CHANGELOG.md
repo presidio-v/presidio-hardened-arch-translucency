@@ -10,6 +10,14 @@ For the change history of releases prior to 0.7.0, see the Version Registry in
 
 ## [Unreleased]
 
+### Security
+
+- The per-run dependency audit runs `python -P -m pip_audit` from a fresh private
+  directory. `python -m` put the working directory first on `sys.path`, so a
+  `pip_audit.py` in the directory `pat` ran from (a cloned repository, a shared
+  directory) ran as the operator, with any `PAT_*_TOKEN` in the environment, and was
+  logged as a passed audit (2026-11-22 audit, medium).
+
 ## [0.26.0] - 2026-10-23
 
 ### Changed
