@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import logging
 import math
+import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -187,12 +189,19 @@ def run_dependency_audit(skip_on_error: bool = True) -> bool:
     Returns False if vulnerabilities found.
     Skips gracefully if pip-audit is not installed.
     """
+    # ``python -m`` puts the working directory first on sys.path, so a pip_audit.py
+    # in the directory pat runs from (a cloned repo, a shared directory) would run
+    # as the operator. -P keeps the cwd off sys.path, and the child runs from a
+    # fresh private directory as well. (Not -I: that would also drop user
+    # site-packages, where pip-audit may be installed.)
+    workdir = tempfile.mkdtemp(prefix="pat-audit-")
     try:
         result = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "pip_audit", "--progress-spinner=off"],
+            [sys.executable, "-P", "-m", "pip_audit", "--progress-spinner=off"],
             capture_output=True,
             text=True,
             timeout=60,
+            cwd=workdir,
         )
         if result.returncode == 0:
             _SECURITY_LOGGER.info(
@@ -230,3 +239,5 @@ def run_dependency_audit(skip_on_error: bool = True) -> bool:
             "Dependency CVE audit failed unexpectedly (skipped): %s", exc
         )
         return True
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
