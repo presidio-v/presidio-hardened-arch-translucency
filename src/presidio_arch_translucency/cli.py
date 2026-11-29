@@ -4487,8 +4487,12 @@ def evidence_emit_cmd(
                 )
                 raise typer.Exit(code=1)
             observed = recent[-1].p99_latency_ms
+            # Sign when the reading was taken, so a stale observation is refused
+            # downstream instead of looking fresh.
+            observed_at = recent[-1].timestamp
         else:
             observed = sanitize_latency_ms(p99_latency_ms)
+            observed_at = None  # a value given on the command line is "now"
     except InputValidationError as exc:
         err_console.print(f"[bold red]Input validation error:[/] {exc}")
         raise typer.Exit(code=1) from exc
@@ -4498,6 +4502,7 @@ def evidence_emit_cmd(
         value=round(observed),
         threshold=round(target),
         window=window,
+        observed_at=observed_at,
     )
     degraded = is_degraded(reading)
     log_security_event("EVIDENCE_EMIT", {"slo": "p99_latency_ms", "degraded": degraded})

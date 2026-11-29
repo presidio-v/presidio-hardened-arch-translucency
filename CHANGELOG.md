@@ -10,6 +10,27 @@ For the change history of releases prior to 0.7.0, see the Version Registry in
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-11-30
+
+The SLO degradation evidence now signs when the reading was taken, so a consumer can
+refuse a stale or replayed reading, plus a fix for the medium finding of the
+2026-11-22 security audit.
+
+### Added
+
+- **Signed `observed_at` in SLO evidence.** `build_slo_evidence`,
+  `build_layer0_reading`, their `observation_to_*` helpers and `pat evidence-emit`
+  put `observed_at` into the attested content, so the signature covers it. It is
+  UTC ISO-8601 at second precision (`normalize_observed_at`); a string without a
+  timezone is refused. The helpers and `evidence-emit` sign the observation's own
+  timestamp, not the time of emission, so a stale stored observation stays stale
+  downstream. `presidio-hardened-x402` 0.16.0 refuses triggers older than 15 minutes
+  and will require the field from 0.17.0.
+- `observed_at` is an optional field of `slo-reading@1` (ADR-0001 D5: optional
+  additions stay within the major). Consumers that hash the whole content, such as
+  x402 0.15.x, accept the new envelopes unchanged. `sign_observed_at=False` emits the
+  pre-0.27.0 four-field content, which still reproduces the family vector.
+
 ### Security
 
 - The per-run dependency audit runs `python -P -m pip_audit` from a fresh private
@@ -1151,7 +1172,8 @@ decisions (D1–D5 in `PRESIDIO-REQ.md`).
   notation below `$1e-4` and keeps up to 8 significant figures above it, applied
   across `pat cost`, `pat analyze --show-all`, and `pat demo`.
 
-[Unreleased]: https://github.com/presidio-v/presidio-hardened-arch-translucency/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/presidio-v/presidio-hardened-arch-translucency/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/presidio-v/presidio-hardened-arch-translucency/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/presidio-v/presidio-hardened-arch-translucency/compare/v0.25.1...v0.26.0
 [0.25.1]: https://github.com/presidio-v/presidio-hardened-arch-translucency/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/presidio-v/presidio-hardened-arch-translucency/compare/v0.24.2...v0.25.0

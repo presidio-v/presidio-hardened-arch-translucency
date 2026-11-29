@@ -140,6 +140,65 @@ def _utcnow_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+#: Upper bound for a caller-supplied ``observed_at`` string (ISO-8601 is ~25 chars).
+_OBSERVED_AT_MAX_CHARS = 64
+
+
+def normalize_observed_at(value: str | datetime | None) -> str:
+    """Canonical signed timestamp: UTC ISO-8601 at second precision.
+
+    ``None`` means now. A string must be ISO-8601 *with* a timezone (``Z`` is
+    accepted); a naive string is refused rather than guessed, because consumers
+    such as x402's ``ArchTranslucencyAdapter`` (0.16.0+) reject a trigger whose
+    ``observed_at`` is outside their freshness window, and a wrong offset would
+    shift it by hours. A naive ``datetime`` is taken as UTC, matching how
+    ``observe`` stores observation timestamps.
+    """
+    if value is None:
+        return _utcnow_iso()
+    if isinstance(value, datetime):
+        moment = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    elif isinstance(value, str):
+        if len(value) > _OBSERVED_AT_MAX_CHARS:
+            raise EvidenceProducerError("observed_at is too long for an ISO-8601 time")
+        try:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise EvidenceProducerError("observed_at must be ISO-8601") from exc
+        if moment.tzinfo is None:
+            raise EvidenceProducerError(
+                "observed_at must carry a timezone (e.g. +00:00 or Z)"
+            )
+    else:
+        raise EvidenceProducerError(
+            "observed_at must be an ISO-8601 string or a datetime"
+        )
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _slo_content(
+    *,
+    slo: str,
+    value: int,
+    threshold: int,
+    window: str,
+    observed_at: str,
+    sign_observed_at: bool,
+) -> dict:
+    content: dict[str, object] = {
+        "slo": slo,
+        "value": int(value),
+        "threshold": int(threshold),
+        "window": window,
+    }
+    if sign_observed_at:
+        # Optional slo-reading@1 field (ADR-0001 D5 allows optional additions):
+        # inside the hashed content, so the signature covers it and a consumer
+        # can refuse a stale or replayed reading.
+        content["observed_at"] = observed_at
+    return content
+
+
 def _package_version() -> str:
     try:
         from importlib.metadata import version
@@ -160,25 +219,33 @@ def build_slo_evidence(
     signer: str = DEFAULT_SIGNER,
     source_version: str | None = None,
     ledger_ref: str | None = None,
-    observed_at: str | None = None,
+    observed_at: str | datetime | None = None,
+    sign_observed_at: bool = True,
 ) -> dict:
     """Build a signed ``evidence-ref@1`` degradation envelope.
 
-    The attested content is the SLO reading (``{slo, value, threshold, window}``,
-    integers only). The consumer recomputes its hash and verifies the signature
-    before acting — see ``presidio-hardened-x402`` ``ArchTranslucencyAdapter``.
+    The attested content is the SLO reading ``{slo, value, threshold, window,
+    observed_at}`` (integers only for the numbers). ``observed_at`` defaults to
+    now and is normalised by :func:`normalize_observed_at`; it is signed, so a
+    consumer can check freshness (x402 0.16.0 refuses triggers older than 15
+    minutes). ``sign_observed_at=False`` emits the pre-0.27.0 four-field content,
+    kept for the family conformance vector and for consumers pinned to it. The
+    consumer recomputes the hash and verifies the signature before acting — see
+    ``presidio-hardened-x402`` ``ArchTranslucencyAdapter``.
     """
-    content = {
-        "slo": slo,
-        "value": int(value),
-        "threshold": int(threshold),
-        "window": window,
-    }
+    claimed_at = normalize_observed_at(observed_at)
+    content = _slo_content(
+        slo=slo,
+        value=value,
+        threshold=threshold,
+        window=window,
+        observed_at=claimed_at,
+        sign_observed_at=sign_observed_at,
+    )
     content_hash = sha256_hex(content)
     signature = sign_evidence(
         content_hash, signer, algorithm=algorithm, key=private_key_hex
     )
-    claimed_at = observed_at or _utcnow_iso()
     version = source_version or _package_version()
     ref = {
         "item_id": "SLO-DEGRADED",
@@ -211,7 +278,9 @@ def observation_to_evidence(
     """Convenience: a p99-latency degradation envelope from an ``Observation``.
 
     ``p99_latency_ms`` is rounded to an integer (the canonical profile rejects
-    floats); ``degraded`` on the consumer side is ``value > threshold``.
+    floats); ``degraded`` on the consumer side is ``value > threshold``. The
+    signed ``observed_at`` is the observation's own timestamp, not the time of
+    signing, so a consumer's freshness window measures the reading's age.
     """
     return build_slo_evidence(
         slo="p99_latency_ms",
@@ -222,6 +291,7 @@ def observation_to_evidence(
         algorithm=algorithm,
         signer=signer,
         ledger_ref=ledger_ref,
+        observed_at=observation.timestamp,
     )
 
 
@@ -240,27 +310,32 @@ def build_layer0_reading(
     threshold: int,
     window: str,
     source_version: str | None = None,
-    observed_at: str | None = None,
+    observed_at: str | datetime | None = None,
+    sign_observed_at: bool = True,
 ) -> dict:
     """Build an **unsigned** Layer-0 SLO reading (no key held).
 
     Integers only (the canonical profile rejects floats). The result carries the
     attested content and its content hash but **no signature** — signing is the
-    sidecar's job.
+    sidecar's job. ``observed_at`` is part of the content, as in
+    :func:`build_slo_evidence`, so the sidecar's signature covers it.
     """
-    content = {
-        "slo": slo,
-        "value": int(value),
-        "threshold": int(threshold),
-        "window": window,
-    }
+    generated_at = normalize_observed_at(observed_at)
+    content = _slo_content(
+        slo=slo,
+        value=value,
+        threshold=threshold,
+        window=window,
+        observed_at=generated_at,
+        sign_observed_at=sign_observed_at,
+    )
     return {
         "schema": LAYER0_SCHEMA_ID,
         "attested_content": content,
         "content_hash": sha256_hex(content),
         "source": DEFAULT_SIGNER,
         "source_version": source_version or _package_version(),
-        "generated_at": observed_at or _utcnow_iso(),
+        "generated_at": generated_at,
     }
 
 
@@ -271,13 +346,18 @@ def observation_to_layer0(
     window: str = "5m",
     source_version: str | None = None,
 ) -> dict:
-    """Convenience: an unsigned Layer-0 p99-latency reading from an ``Observation``."""
+    """Convenience: an unsigned Layer-0 p99-latency reading from an ``Observation``.
+
+    ``observed_at`` is the observation's timestamp, as in
+    :func:`observation_to_evidence`.
+    """
     return build_layer0_reading(
         slo="p99_latency_ms",
         value=round(observation.p99_latency_ms),
         threshold=int(slo_target_ms),
         window=window,
         source_version=source_version,
+        observed_at=observation.timestamp,
     )
 
 

@@ -149,6 +149,7 @@ def test_build_slo_evidence_matches_family_slo_reading_vector():
         private_key_hex=GOLD_PRIV,
         source_version="test",
         observed_at="2026-07-02T00:00:00+00:00",
+        sign_observed_at=False,  # the family vector predates the signed observed_at
     )
     ref = env["evidence"][0]
     assert ref["content_hash"] == SLO_VECTOR_CONTENT_HASH
@@ -164,6 +165,7 @@ def test_build_slo_evidence_matches_family_slo_reading_vector():
         window="5m",
         source_version="test",
         observed_at="2026-07-02T00:00:00+00:00",
+        sign_observed_at=False,
     )
     assert reading["content_hash"] == SLO_VECTOR_CONTENT_HASH
     assert reading["schema"] == "presidio-hardened/slo-reading@1"
@@ -599,3 +601,96 @@ def test_build_energy_reading_documents_shape_only_trust_boundary():
     assert "WIRE SHAPE only" in doc
     assert "_derive_energy_reading" in doc
     assert "measured-ness" in doc
+
+
+# --- 0.27.0: signed observed_at --------------------------------------------
+
+# Five-field slo-reading@1 content (observed_at is an optional field under
+# ADR-0001 D5). Hash recomputed independently with plain json + hashlib; the
+# signature is deterministic Ed25519 under GOLD_PRIV. Append to the family
+# vectors in presidio-evidence alongside the four-field vector.
+SLO_OBSERVED_CONTENT_HASH = (
+    "7f6d38fa75f5bb53a4bdc9c055efe0b07d89cc0ff322db6ca2c9c85f6fe9a8cf"
+)
+SLO_OBSERVED_SIGNATURE = (
+    "8d96d3f0c27b98244ad906a9a5fedd41cdf23e582648fd72f2df9c4b87a604ab"
+    "ba1718153667e044dc893d4dbaeb902abf7dcd6f1a137ae0fbbf8fdee8859c08"
+)
+
+
+def test_observed_at_is_signed_and_pinned():
+    pytest.importorskip("cryptography")
+    env = build_slo_evidence(
+        slo="p99_latency_ms",
+        value=420,
+        threshold=200,
+        window="5m",
+        private_key_hex=GOLD_PRIV,
+        source_version="test",
+        observed_at="2026-07-02T00:00:00Z",
+    )
+    assert env["attested_content"]["observed_at"] == "2026-07-02T00:00:00+00:00"
+    ref = env["evidence"][0]
+    assert ref["content_hash"] == SLO_OBSERVED_CONTENT_HASH
+    assert ref["signature"] == SLO_OBSERVED_SIGNATURE
+    assert ref["claimed_at"] == env["generated_at"] == "2026-07-02T00:00:00+00:00"
+    # The time is inside the hash: changing it breaks the content binding.
+    tampered = dict(env["attested_content"], observed_at="2026-07-02T01:00:00+00:00")
+    assert sha256_hex(tampered) != ref["content_hash"]
+
+
+def test_layer0_reading_signs_the_same_observed_at():
+    reading = build_layer0_reading(
+        slo="p99_latency_ms",
+        value=420,
+        threshold=200,
+        window="5m",
+        source_version="test",
+        observed_at="2026-07-02T00:00:00+00:00",
+    )
+    assert reading["content_hash"] == SLO_OBSERVED_CONTENT_HASH
+    assert reading["generated_at"] == "2026-07-02T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("2026-07-02T02:00:00+02:00", "2026-07-02T00:00:00+00:00"),
+        ("2026-07-02T00:00:00.987654Z", "2026-07-02T00:00:00+00:00"),
+        (datetime(2026, 7, 2, 0, 0, tzinfo=UTC), "2026-07-02T00:00:00+00:00"),
+        (datetime(2026, 7, 2, 0, 0), "2026-07-02T00:00:00+00:00"),  # naive dt = UTC
+    ],
+)
+def test_normalize_observed_at(given, expected):
+    from presidio_arch_translucency.evidence_producer import normalize_observed_at
+
+    assert normalize_observed_at(given) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["2026-07-02T00:00:00", "yesterday", "2026-07-02T00:00:00+00:00\n", "9" * 100, 17],
+)
+def test_normalize_observed_at_refuses(bad):
+    from presidio_arch_translucency.evidence_producer import normalize_observed_at
+
+    with pytest.raises(EvidenceProducerError):
+        normalize_observed_at(bad)
+
+
+def test_observation_helpers_sign_the_observation_time():
+    pytest.importorskip("cryptography")
+    taken = datetime(2026, 11, 30, 6, 0, 0, tzinfo=UTC)
+    obs = Observation(
+        timestamp=taken,
+        rps=480.0,
+        avg_latency_ms=80.0,
+        p99_latency_ms=420.6,
+        throughput=480.0,
+        layer="container",
+        replicas=4,
+    ).validate()
+    env = observation_to_evidence(obs, slo_target_ms=200, private_key_hex=GOLD_PRIV)
+    reading = observation_to_layer0(obs, slo_target_ms=200)
+    for content in (env["attested_content"], reading["attested_content"]):
+        assert content["observed_at"] == "2026-11-30T06:00:00+00:00"
